@@ -1,22 +1,35 @@
 import { useState, useEffect, useCallback } from "react";
+import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { type Todo } from "@/lib/supabase";
 import { fetchTodos, addTodo as addTodoRequest, toggleTodo as toggleTodoRequest, deleteTodo as deleteTodoRequest } from "@/lib/todos";
+import { parseDueDateVN } from "@/lib/parseDueDate";
 import { useAuth } from "@/lib/auth";
+import { showError } from "@/utils/toast";
 
 type Filter = "all" | "active" | "completed";
+
+/** Parse a "YYYY-MM-DD" due_date string as a LOCAL date (not UTC midnight),
+ * so display never shifts a day for users east of UTC. */
+function parseLocalDate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
 
 export default function TodoApp() {
   const { user, signOut } = useAuth();
   const [todos, setTodos] = useState<Todo[]>([]);
   const [input, setInput] = useState("");
+  const [dueDateInput, setDueDateInput] = useState("");
+  const [dueDateError, setDueDateError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [animateId, setAnimateId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isAdding, setIsAdding] = useState(false);
 
   // Fetch todos on mount
   useEffect(() => {
@@ -30,7 +43,9 @@ export default function TodoApp() {
         }
       } catch {
         if (!cancelled) {
-          setError("Không thể tải danh sách công việc.");
+          const message = "Không thể tải danh sách công việc.";
+          setError(message);
+          showError(message);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -45,18 +60,39 @@ export default function TodoApp() {
 
   const addTodo = useCallback(async () => {
     const text = input.trim();
-    if (!text) return;
+    if (!text || isAdding) return;
 
+    // Parse the optional due-date phrase. An unparseable non-empty phrase is
+    // a validation error, not something to silently drop.
+    const dueDatePhrase = dueDateInput.trim();
+    let dueDate: Date | null = null;
+    if (dueDatePhrase) {
+      dueDate = parseDueDateVN(dueDatePhrase);
+      if (!dueDate) {
+        setDueDateError(
+          "Không hiểu ngày này. Thử 'hôm nay', 'ngày mai', hoặc dd/mm/yyyy."
+        );
+        return;
+      }
+    }
+    setDueDateError(null);
+
+    setIsAdding(true);
     try {
-      const data = await addTodoRequest({ text });
+      const data = await addTodoRequest({ text, dueDate });
       setTodos((prev) => [data, ...prev]);
       setInput("");
+      setDueDateInput("");
       setAnimateId(data.id);
       setTimeout(() => setAnimateId(null), 300);
     } catch {
-      setError("Không thể thêm công việc mới.");
+      const message = "Không thể thêm công việc mới.";
+      setError(message);
+      showError(message);
+    } finally {
+      setIsAdding(false);
     }
-  }, [input]);
+  }, [input, dueDateInput, isAdding]);
 
   const toggleTodo = useCallback(async (id: string, currentCompleted: boolean) => {
     // Optimistic update
@@ -71,7 +107,9 @@ export default function TodoApp() {
       setTodos((prev) =>
         prev.map((t) => (t.id === id ? { ...t, completed: currentCompleted } : t))
       );
-      setError("Không thể cập nhật công việc.");
+      const message = "Không thể cập nhật công việc.";
+      setError(message);
+      showError(message);
     }
   }, []);
 
@@ -85,7 +123,9 @@ export default function TodoApp() {
       if (previous) {
         setTodos((prev) => [...prev, previous]);
       }
-      setError("Không thể xóa công việc.");
+      const message = "Không thể xóa công việc.";
+      setError(message);
+      showError(message);
     }
   }, [todos]);
 
@@ -143,17 +183,44 @@ export default function TodoApp() {
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Input row */}
-          <div className="flex gap-2">
-            <Input
-              placeholder="What needs to be done?"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              className="flex-1"
-            />
-            <Button onClick={addTodo} disabled={!input.trim()}>
-              Add
-            </Button>
+          <div className="space-y-1.5">
+            <div className="flex gap-2">
+              <label htmlFor="todo-text" className="sr-only">
+                What needs to be done?
+              </label>
+              <Input
+                id="todo-text"
+                placeholder="What needs to be done?"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                className="flex-1"
+              />
+              <label htmlFor="todo-due-date" className="sr-only">
+                Due date (optional) — e.g. "hôm nay", "ngày mai", dd/mm/yyyy
+              </label>
+              <Input
+                id="todo-due-date"
+                placeholder="Due (vd: ngày mai)"
+                value={dueDateInput}
+                onChange={(e) => {
+                  setDueDateInput(e.target.value);
+                  if (dueDateError) setDueDateError(null);
+                }}
+                onKeyDown={handleKeyDown}
+                aria-invalid={dueDateError ? true : undefined}
+                aria-describedby={dueDateError ? "todo-due-date-error" : undefined}
+                className="w-36 shrink-0"
+              />
+              <Button onClick={addTodo} disabled={!input.trim() || isAdding}>
+                {isAdding ? "Adding…" : "Add"}
+              </Button>
+            </div>
+            {dueDateError && (
+              <p id="todo-due-date-error" className="text-xs text-destructive">
+                {dueDateError}
+              </p>
+            )}
           </div>
 
           {/* Filter buttons */}
@@ -218,15 +285,22 @@ export default function TodoApp() {
                     )}
                   </button>
 
-                  {/* Text */}
-                  <span
-                    className={cn(
-                      "flex-1 text-sm transition-all",
-                      todo.completed && "text-muted-foreground line-through"
+                  {/* Text + due date */}
+                  <div className="flex-1 min-w-0">
+                    <span
+                      className={cn(
+                        "block text-sm transition-all",
+                        todo.completed && "text-muted-foreground line-through"
+                      )}
+                    >
+                      {todo.text}
+                    </span>
+                    {todo.due_date && (
+                      <span className="text-xs text-muted-foreground">
+                        Due {format(parseLocalDate(todo.due_date), "dd/MM/yyyy")}
+                      </span>
                     )}
-                  >
-                    {todo.text}
-                  </span>
+                  </div>
 
                   {/* Delete button */}
                   <button
