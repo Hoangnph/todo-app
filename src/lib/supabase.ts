@@ -16,5 +16,6 @@ export type Todo = {
   text: string;
   completed: boolean;
   created_at: string;
+  due_date: string | null; // "YYYY-MM-DD" (Postgres `date`, returned as an ISO date string by supabase-js). Never format via Date.toISOString() — see supabase/migrations/0001_add_due_date.sql.
   user_id: string;
 };
