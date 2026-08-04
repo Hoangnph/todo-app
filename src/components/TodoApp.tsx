@@ -7,17 +7,11 @@ import { cn } from "@/lib/utils";
 import { type Todo } from "@/lib/supabase";
 import { fetchTodos, addTodo as addTodoRequest, toggleTodo as toggleTodoRequest, deleteTodo as deleteTodoRequest } from "@/lib/todos";
 import { parseDueDateVN } from "@/lib/parseDueDate";
+import { parseLocalDueDate } from "@/lib/dueDateStatus";
 import { useAuth } from "@/lib/auth";
 import { showError } from "@/utils/toast";
 
 type Filter = "all" | "active" | "completed";
-
-/** Parse a "YYYY-MM-DD" due_date string as a LOCAL date (not UTC midnight),
- * so display never shifts a day for users east of UTC. */
-function parseLocalDate(dateStr: string): Date {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  return new Date(y, m - 1, d);
-}
 
 export default function TodoApp() {
   const { user, signOut } = useAuth();
@@ -297,7 +291,7 @@ export default function TodoApp() {
                     </span>
                     {todo.due_date && (
                       <span className="text-xs text-muted-foreground">
-                        Due {format(parseLocalDate(todo.due_date), "dd/MM/yyyy")}
+                        Due {format(parseLocalDueDate(todo.due_date), "dd/MM/yyyy")}
                       </span>
                     )}
                   </div>
