@@ -4,10 +4,12 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { supabase, type Todo } from "@/lib/supabase";
+import { useAuth } from "@/lib/auth";
 
 type Filter = "all" | "active" | "completed";
 
 export default function TodoApp() {
+  const { user, signOut } = useAuth();
   const [todos, setTodos] = useState<Todo[]>([]);
   const [input, setInput] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -15,25 +17,28 @@ export default function TodoApp() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Anonymous auth + fetch todos on mount
+  // Fetch todos on mount
   useEffect(() => {
     let cancelled = false;
 
     async function init() {
       try {
-        // Sign in anonymously to get a session (needed for RLS)
-        const { error: authError } = await supabase.auth.signInAnonymously();
-        if (authError && !cancelled) {
-          setError("Không thể kết nối đến máy chủ. Vui lòng thử lại sau.");
-          setLoading(false);
-          return;
+        const { data, error: fetchError } = await supabase
+          .from("todos")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (fetchError && !cancelled) {
+          setError("Không thể tải danh sách công việc.");
+        } else if (!cancelled) {
+          setTodos(data ?? []);
         }
-        await fetchTodos();
       } catch {
         if (!cancelled) {
-          setError("Không thể kết nối đến máy chủ. Vui lòng thử lại sau.");
-          setLoading(false);
+          setError("Không thể kết nối đến máy chủ.");
         }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
 
@@ -42,20 +47,6 @@ export default function TodoApp() {
       cancelled = true;
     };
   }, []);
-
-  async function fetchTodos() {
-    const { data, error: fetchError } = await supabase
-      .from("todos")
-      .select("*")
-      .order("created_at", { ascending: false });
-
-    if (fetchError) {
-      setError("Không thể tải danh sách công việc.");
-    } else {
-      setTodos(data ?? []);
-    }
-    setLoading(false);
-  }
 
   const addTodo = useCallback(async () => {
     const text = input.trim();
@@ -99,7 +90,6 @@ export default function TodoApp() {
   }, []);
 
   const deleteTodo = useCallback(async (id: string) => {
-    // Optimistic
     const previous = todos.find((t) => t.id === id);
     setTodos((prev) => prev.filter((t) => t.id !== id));
 
@@ -142,9 +132,19 @@ export default function TodoApp() {
     <div className="mx-auto max-w-lg px-4 py-12">
       <Card className="border-border/40 shadow-lg">
         <CardHeader className="pb-4">
-          <CardTitle className="text-2xl font-bold tracking-tight">
-            Todo List
-          </CardTitle>
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-2xl font-bold tracking-tight">
+              Todo List
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">
+                {user?.email}
+              </span>
+              <Button variant="outline" size="sm" onClick={signOut}>
+                Đăng xuất
+              </Button>
+            </div>
+          </div>
           <p className="text-sm text-muted-foreground">
             {todos.length === 0
               ? "Add your first task below"
