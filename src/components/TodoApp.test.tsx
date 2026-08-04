@@ -153,6 +153,46 @@ describe("TodoApp - rendering todos", () => {
   });
 });
 
+describe("TodoApp - due-date urgency badge", () => {
+  // classifyDueDate (used internally by TodoApp) is called with the real
+  // wall clock, so these dates are computed relative to the actual current
+  // date rather than hardcoded — the test stays correct no matter when it
+  // runs, instead of depending on the sandbox's current date.
+  function isoDateOffsetFromToday(offsetDays: number): string {
+    const d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  it('renders an "Overdue" badge for an incomplete todo whose due_date is in the past', async () => {
+    await renderAndWaitForLoad([
+      makeTodo({ due_date: isoDateOffsetFromToday(-1), completed: false }),
+    ]);
+
+    expect(screen.getByText("Overdue")).toBeInTheDocument();
+  });
+
+  it('does not render an "Overdue" badge for a completed todo, even with an overdue due_date', async () => {
+    await renderAndWaitForLoad([
+      makeTodo({ due_date: isoDateOffsetFromToday(-1), completed: true }),
+    ]);
+
+    expect(screen.getByText("Buy milk")).toBeInTheDocument();
+    expect(screen.queryByText("Overdue")).not.toBeInTheDocument();
+  });
+
+  it('renders a "Due today" badge for an incomplete todo due today', async () => {
+    await renderAndWaitForLoad([
+      makeTodo({ due_date: isoDateOffsetFromToday(0), completed: false }),
+    ]);
+
+    expect(screen.getByText("Due today")).toBeInTheDocument();
+  });
+});
+
 describe("TodoApp - add in-flight guard", () => {
   it("disables the Add button and shows a busy label while the add is pending", async () => {
     let resolveAdd!: (todo: Todo) => void;
