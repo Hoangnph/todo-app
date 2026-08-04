@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { format } from "date-fns";
+import { AlertCircle, Clock, CalendarClock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -7,9 +8,58 @@ import { cn } from "@/lib/utils";
 import { type Todo } from "@/lib/supabase";
 import { fetchTodos, addTodo as addTodoRequest, toggleTodo as toggleTodoRequest, deleteTodo as deleteTodoRequest } from "@/lib/todos";
 import { parseDueDateVN } from "@/lib/parseDueDate";
-import { parseLocalDueDate } from "@/lib/dueDateStatus";
+import { parseLocalDueDate, classifyDueDate, sortTodosForDisplay, type DueStatus } from "@/lib/dueDateStatus";
 import { useAuth } from "@/lib/auth";
 import { showError } from "@/utils/toast";
+
+/**
+ * Visible label + icon + Tailwind classes for each urgency status that gets
+ * a badge. "upcoming" and "none" intentionally have no entry — they render
+ * no badge at all (see DueStatusBadge below).
+ */
+const DUE_STATUS_BADGE: Record<
+  Extract<DueStatus, "overdue" | "due-today" | "due-soon">,
+  { label: string; icon: typeof AlertCircle; className: string }
+> = {
+  overdue: {
+    label: "Overdue",
+    icon: AlertCircle,
+    className: "bg-destructive/10 text-destructive",
+  },
+  "due-today": {
+    label: "Due today",
+    icon: Clock,
+    className: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
+  },
+  "due-soon": {
+    label: "Due soon",
+    icon: CalendarClock,
+    className: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+  },
+};
+
+/**
+ * Urgency badge for a single todo. Status is conveyed by visible TEXT
+ * ("Overdue" / "Due today" / "Due soon"), not color alone (WCAG 1.4.1) — the
+ * icon is purely decorative (`aria-hidden`) and never the sole carrier of
+ * meaning. Renders nothing for "upcoming"/"none" (including completed
+ * todos, since `classifyDueDate` already returns "none" for those).
+ */
+function DueStatusBadge({ status }: { status: DueStatus }) {
+  if (status === "upcoming" || status === "none") return null;
+  const { label, icon: Icon, className } = DUE_STATUS_BADGE[status];
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium",
+        className
+      )}
+    >
+      <Icon className="h-3 w-3" aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
 
 type Filter = "all" | "active" | "completed";
 
@@ -123,11 +173,26 @@ export default function TodoApp() {
     }
   }, [todos]);
 
-  const filteredTodos = todos.filter((t) => {
-    if (filter === "active") return !t.completed;
-    if (filter === "completed") return t.completed;
-    return true;
-  });
+  const filteredTodos = useMemo(
+    () =>
+      todos.filter((t) => {
+        if (filter === "active") return !t.completed;
+        if (filter === "completed") return t.completed;
+        return true;
+      }),
+    [todos, filter]
+  );
+
+  // Feature 3: sort the (already filter-scoped) list so overdue todos
+  // surface first, then due-today, due-soon, upcoming, then no-date —
+  // earlier due_date first within each bucket. Applied AFTER the existing
+  // status filter so "active"/"completed" keep filtering exactly what they
+  // filter today; sorting never changes which todos are shown, only their
+  // order.
+  const sortedTodos = useMemo(
+    () => sortTodosForDisplay(filteredTodos),
+    [filteredTodos]
+  );
 
   const activeCount = todos.filter((t) => !t.completed).length;
 
@@ -246,7 +311,7 @@ export default function TodoApp() {
             </p>
           ) : (
             <ul className="space-y-1.5">
-              {filteredTodos.map((todo) => (
+              {sortedTodos.map((todo) => (
                 <li
                   key={todo.id}
                   className={cn(
@@ -290,8 +355,11 @@ export default function TodoApp() {
                       {todo.text}
                     </span>
                     {todo.due_date && (
-                      <span className="text-xs text-muted-foreground">
-                        Due {format(parseLocalDueDate(todo.due_date), "dd/MM/yyyy")}
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground">
+                          Due {format(parseLocalDueDate(todo.due_date), "dd/MM/yyyy")}
+                        </span>
+                        <DueStatusBadge status={classifyDueDate(todo)} />
                       </span>
                     )}
                   </div>
