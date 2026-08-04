@@ -3,7 +3,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { supabase, type Todo } from "@/lib/supabase";
+import { type Todo } from "@/lib/supabase";
+import { fetchTodos, addTodo as addTodoRequest, toggleTodo as toggleTodoRequest, deleteTodo as deleteTodoRequest } from "@/lib/todos";
 import { useAuth } from "@/lib/auth";
 
 type Filter = "all" | "active" | "completed";
@@ -23,19 +24,13 @@ export default function TodoApp() {
 
     async function init() {
       try {
-        const { data, error: fetchError } = await supabase
-          .from("todos")
-          .select("*")
-          .order("created_at", { ascending: false });
-
-        if (fetchError && !cancelled) {
-          setError("Không thể tải danh sách công việc.");
-        } else if (!cancelled) {
-          setTodos(data ?? []);
+        const data = await fetchTodos();
+        if (!cancelled) {
+          setTodos(data);
         }
       } catch {
         if (!cancelled) {
-          setError("Không thể kết nối đến máy chủ.");
+          setError("Không thể tải danh sách công việc.");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -52,21 +47,15 @@ export default function TodoApp() {
     const text = input.trim();
     if (!text) return;
 
-    const { data, error: insertError } = await supabase
-      .from("todos")
-      .insert({ text })
-      .select()
-      .single();
-
-    if (insertError || !data) {
+    try {
+      const data = await addTodoRequest({ text });
+      setTodos((prev) => [data, ...prev]);
+      setInput("");
+      setAnimateId(data.id);
+      setTimeout(() => setAnimateId(null), 300);
+    } catch {
       setError("Không thể thêm công việc mới.");
-      return;
     }
-
-    setTodos((prev) => [data, ...prev]);
-    setInput("");
-    setAnimateId(data.id);
-    setTimeout(() => setAnimateId(null), 300);
   }, [input]);
 
   const toggleTodo = useCallback(async (id: string, currentCompleted: boolean) => {
@@ -75,12 +64,9 @@ export default function TodoApp() {
       prev.map((t) => (t.id === id ? { ...t, completed: !currentCompleted } : t))
     );
 
-    const { error: updateError } = await supabase
-      .from("todos")
-      .update({ completed: !currentCompleted })
-      .eq("id", id);
-
-    if (updateError) {
+    try {
+      await toggleTodoRequest(id, !currentCompleted);
+    } catch {
       // Revert on failure
       setTodos((prev) =>
         prev.map((t) => (t.id === id ? { ...t, completed: currentCompleted } : t))
@@ -93,13 +79,12 @@ export default function TodoApp() {
     const previous = todos.find((t) => t.id === id);
     setTodos((prev) => prev.filter((t) => t.id !== id));
 
-    const { error: deleteError } = await supabase
-      .from("todos")
-      .delete()
-      .eq("id", id);
-
-    if (deleteError && previous) {
-      setTodos((prev) => [...prev, previous]);
+    try {
+      await deleteTodoRequest(id);
+    } catch {
+      if (previous) {
+        setTodos((prev) => [...prev, previous]);
+      }
       setError("Không thể xóa công việc.");
     }
   }, [todos]);
