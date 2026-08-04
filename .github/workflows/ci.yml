@@ -5,6 +5,17 @@ on:
   push:
     branches: [main]
 
+# Least-privilege default: this workflow only needs to read the repo to
+# checkout, build, and test. No write access is required.
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same branch/PR (e.g. rapid force-pushes)
+# so CI minutes aren't burned on commits that are already obsolete.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -24,4 +35,4 @@ jobs:
       - run: npm test
 
       - name: TypeScript check
-        run: npx tsc --noEmit --project tsconfig.app.json || echo "TS check warnings only"
+        run: npx tsc --noEmit --project tsconfig.app.json
