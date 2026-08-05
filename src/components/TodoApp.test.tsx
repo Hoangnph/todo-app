@@ -11,12 +11,14 @@ const mockFetchTodos = vi.fn();
 const mockAddTodo = vi.fn();
 const mockToggleTodo = vi.fn();
 const mockDeleteTodo = vi.fn();
+const mockUpdateTodo = vi.fn();
 
 vi.mock("@/lib/todos", () => ({
   fetchTodos: (...args: unknown[]) => mockFetchTodos(...args),
   addTodo: (...args: unknown[]) => mockAddTodo(...args),
   toggleTodo: (...args: unknown[]) => mockToggleTodo(...args),
   deleteTodo: (...args: unknown[]) => mockDeleteTodo(...args),
+  updateTodo: (...args: unknown[]) => mockUpdateTodo(...args),
 }));
 
 vi.mock("@/lib/auth", () => ({
@@ -38,6 +40,7 @@ vi.mock("@/utils/toast", () => ({
 }));
 
 import TodoApp from "./TodoApp";
+import { showError } from "@/utils/toast";
 
 function makeTodo(overrides: Partial<Todo> = {}): Todo {
   return {
@@ -63,6 +66,8 @@ beforeEach(() => {
   mockAddTodo.mockReset();
   mockToggleTodo.mockReset();
   mockDeleteTodo.mockReset();
+  mockUpdateTodo.mockReset();
+  vi.mocked(showError).mockReset();
 });
 
 describe("TodoApp - due date entry", () => {
@@ -225,5 +230,138 @@ describe("TodoApp - add in-flight guard", () => {
       target: { value: "Buy eggs" },
     });
     expect(screen.getByRole("button", { name: /^add$/i })).not.toBeDisabled();
+  });
+});
+
+describe("TodoApp - inline edit todo text", () => {
+  it("reveals an input pre-filled with the todo's text when the Edit button is clicked", async () => {
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    // Not in edit mode initially: no editable field holds the todo text.
+    expect(screen.queryByDisplayValue("Buy milk")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+
+    const editInput = screen.getByDisplayValue("Buy milk");
+    expect(editInput).toBeInTheDocument();
+    // Original static text node is replaced by the editable field, not
+    // duplicated alongside it.
+    expect(screen.queryAllByText("Buy milk")).toHaveLength(0);
+  });
+
+  it("saves a changed value on Enter, calling updateTodo with the trimmed text and updating the display", async () => {
+    mockUpdateTodo.mockResolvedValue(undefined);
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "Buy oat milk" } });
+    fireEvent.keyDown(editInput, { key: "Enter" });
+
+    await waitFor(() => expect(mockUpdateTodo).toHaveBeenCalledTimes(1));
+    expect(mockUpdateTodo).toHaveBeenCalledWith("todo-1", { text: "Buy oat milk" });
+
+    // Edit mode exits and the new text is shown.
+    await waitFor(() =>
+      expect(screen.queryByDisplayValue("Buy oat milk")).not.toBeInTheDocument()
+    );
+    expect(screen.getByText("Buy oat milk")).toBeInTheDocument();
+    expect(screen.queryByText("Buy milk")).not.toBeInTheDocument();
+  });
+
+  it("shows an inline error and does not call updateTodo when the text is emptied to only spaces", async () => {
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "   " } });
+    fireEvent.keyDown(editInput, { key: "Enter" });
+
+    expect(await screen.findByText("Todo text cannot be empty.")).toBeInTheDocument();
+    expect(mockUpdateTodo).not.toHaveBeenCalled();
+    // Stays in edit mode (the input is still present, still holding the
+    // whitespace-only value) rather than exiting edit mode.
+    expect(editInput).toBeInTheDocument();
+    expect(editInput).toHaveValue("   ");
+  });
+
+  it("is a no-op (does not call updateTodo) when Enter is pressed with the text unchanged", async () => {
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.keyDown(editInput, { key: "Enter" });
+
+    expect(mockUpdateTodo).not.toHaveBeenCalled();
+    // Exits edit mode back to the static display of the same text.
+    await waitFor(() =>
+      expect(screen.queryByDisplayValue("Buy milk")).not.toBeInTheDocument()
+    );
+    expect(screen.getByText("Buy milk")).toBeInTheDocument();
+  });
+
+  it("exits edit mode without saving on Escape, leaving the original text shown", async () => {
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "Something else entirely" } });
+    fireEvent.keyDown(editInput, { key: "Escape" });
+
+    expect(mockUpdateTodo).not.toHaveBeenCalled();
+    expect(screen.queryByDisplayValue("Something else entirely")).not.toBeInTheDocument();
+    expect(screen.getByText("Buy milk")).toBeInTheDocument();
+  });
+
+  it("exits edit mode without saving when the Cancel button is clicked", async () => {
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "Something else entirely" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+
+    expect(mockUpdateTodo).not.toHaveBeenCalled();
+    expect(screen.queryByDisplayValue("Something else entirely")).not.toBeInTheDocument();
+    expect(screen.getByText("Buy milk")).toBeInTheDocument();
+  });
+
+  it("saves a changed value via the Save button, calling updateTodo with the new text", async () => {
+    mockUpdateTodo.mockResolvedValue(undefined);
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "Buy bread" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(mockUpdateTodo).toHaveBeenCalledTimes(1));
+    expect(mockUpdateTodo).toHaveBeenCalledWith("todo-1", { text: "Buy bread" });
+    expect(await screen.findByText("Buy bread")).toBeInTheDocument();
+  });
+
+  it("reverts the optimistic text and calls showError when updateTodo rejects", async () => {
+    mockUpdateTodo.mockRejectedValue(new Error("network down"));
+    await renderAndWaitForLoad([makeTodo({ id: "todo-1", text: "Buy milk" })]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo" }));
+    const editInput = screen.getByDisplayValue("Buy milk");
+    fireEvent.change(editInput, { target: { value: "Buy oat milk" } });
+    fireEvent.keyDown(editInput, { key: "Enter" });
+
+    await waitFor(() => expect(mockUpdateTodo).toHaveBeenCalledTimes(1));
+    expect(mockUpdateTodo).toHaveBeenCalledWith("todo-1", { text: "Buy oat milk" });
+    await waitFor(() => expect(showError).toHaveBeenCalled());
+
+    // A failed save keeps the row in edit mode (with the attempted text
+    // still in the field) rather than discarding the user's edit, so the
+    // input still shows the attempted value at this point.
+    expect(screen.getByDisplayValue("Buy oat milk")).toBeInTheDocument();
+
+    // But the underlying optimistic update was rolled back: cancelling out
+    // of edit mode reveals the original text, not the failed attempt.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(screen.getByText("Buy milk")).toBeInTheDocument();
+    expect(screen.queryByText("Buy oat milk")).not.toBeInTheDocument();
   });
 });
