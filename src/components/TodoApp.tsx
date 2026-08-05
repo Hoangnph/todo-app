@@ -1,12 +1,18 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { format } from "date-fns";
-import { AlertCircle, Clock, CalendarClock } from "lucide-react";
+import { AlertCircle, Clock, CalendarClock, Pencil, Check, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { type Todo } from "@/lib/supabase";
-import { fetchTodos, addTodo as addTodoRequest, toggleTodo as toggleTodoRequest, deleteTodo as deleteTodoRequest } from "@/lib/todos";
+import {
+  fetchTodos,
+  addTodo as addTodoRequest,
+  toggleTodo as toggleTodoRequest,
+  deleteTodo as deleteTodoRequest,
+  updateTodo as updateTodoRequest,
+} from "@/lib/todos";
 import { parseDueDateVN } from "@/lib/parseDueDate";
 import { parseLocalDueDate, classifyDueDate, sortTodosForDisplay, type DueStatus } from "@/lib/dueDateStatus";
 import { useAuth } from "@/lib/auth";
@@ -74,6 +80,14 @@ export default function TodoApp() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
+
+  // Inline rename state. `editingId` (not an index) tracks which todo row is
+  // in edit mode, so it stays correct even if the list is re-sorted/filtered
+  // while editing. Only one row can be in edit mode at a time.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Fetch todos on mount
   useEffect(() => {
@@ -172,6 +186,90 @@ export default function TodoApp() {
       showError(message);
     }
   }, [todos]);
+
+  const startEdit = useCallback(
+    (todo: Todo) => {
+      // Don't yank the edit UI out from under an in-flight save on another
+      // row (can't happen with the current "one row at a time" UI, but this
+      // keeps startEdit safe if that ever changes).
+      if (isSavingEdit) return;
+      setEditingId(todo.id);
+      setEditingText(todo.text);
+      setEditError(null);
+    },
+    [isSavingEdit]
+  );
+
+  const cancelEdit = useCallback(() => {
+    if (isSavingEdit) return;
+    setEditingId(null);
+    setEditingText("");
+    setEditError(null);
+  }, [isSavingEdit]);
+
+  const saveEdit = useCallback(
+    async (id: string) => {
+      if (isSavingEdit) return; // in-flight guard: no double-fire on rapid Enter/click
+
+      const original = todos.find((t) => t.id === id);
+      if (!original) {
+        setEditingId(null);
+        setEditingText("");
+        setEditError(null);
+        return;
+      }
+
+      const trimmed = editingText.trim();
+      if (!trimmed) {
+        setEditError("Todo text cannot be empty.");
+        return;
+      }
+
+      // No-op edit: exit without a needless write.
+      if (trimmed === original.text) {
+        setEditingId(null);
+        setEditingText("");
+        setEditError(null);
+        return;
+      }
+
+      setEditError(null);
+      setIsSavingEdit(true);
+
+      // Optimistic update, mirroring the toggle/delete pattern.
+      setTodos((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, text: trimmed } : t))
+      );
+
+      try {
+        await updateTodoRequest(id, { text: trimmed });
+        setEditingId(null);
+        setEditingText("");
+      } catch {
+        // Revert on failure and stay in edit mode (with the attempted text)
+        // so the user can retry or cancel instead of losing their edit.
+        setTodos((prev) =>
+          prev.map((t) => (t.id === id ? { ...t, text: original.text } : t))
+        );
+        const message = "Không thể cập nhật công việc.";
+        setError(message);
+        showError(message);
+      } finally {
+        setIsSavingEdit(false);
+      }
+    },
+    [todos, editingText, isSavingEdit]
+  );
+
+  const handleEditKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, id: string) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveEdit(id);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cancelEdit();
+    }
+  };
 
   const filteredTodos = useMemo(
     () =>
@@ -311,77 +409,147 @@ export default function TodoApp() {
             </p>
           ) : (
             <ul className="space-y-1.5">
-              {sortedTodos.map((todo) => (
-                <li
-                  key={todo.id}
-                  className={cn(
-                    "group flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-all duration-200",
-                    animateId === todo.id && "animate-in fade-in slide-in-from-top-2",
-                    todo.completed && "border-muted bg-muted/20"
-                  )}
-                >
-                  {/* Checkbox */}
-                  <button
-                    onClick={() => toggleTodo(todo.id, todo.completed)}
+              {sortedTodos.map((todo) => {
+                const isEditing = editingId === todo.id;
+                return (
+                  <li
+                    key={todo.id}
                     className={cn(
-                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border transition-colors",
-                      todo.completed
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-muted-foreground/30 hover:border-muted-foreground/60"
+                      "group flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-all duration-200",
+                      animateId === todo.id && "animate-in fade-in slide-in-from-top-2",
+                      todo.completed && "border-muted bg-muted/20"
                     )}
-                    aria-label={todo.completed ? "Mark as incomplete" : "Mark as complete"}
                   >
-                    {todo.completed && (
-                      <svg
-                        className="h-3 w-3"
-                        fill="none"
-                        viewBox="0 0 12 12"
-                        stroke="currentColor"
-                        strokeWidth={2}
-                      >
-                        <path d="M2 6l3 3 5-5" />
-                      </svg>
-                    )}
-                  </button>
-
-                  {/* Text + due date */}
-                  <div className="flex-1 min-w-0">
-                    <span
+                    {/* Checkbox */}
+                    <button
+                      onClick={() => toggleTodo(todo.id, todo.completed)}
+                      disabled={isEditing}
                       className={cn(
-                        "block text-sm transition-all",
-                        todo.completed && "text-muted-foreground line-through"
+                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        todo.completed
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-muted-foreground/30 hover:border-muted-foreground/60"
                       )}
+                      aria-label={todo.completed ? "Mark as incomplete" : "Mark as complete"}
                     >
-                      {todo.text}
-                    </span>
-                    {todo.due_date && (
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-xs text-muted-foreground">
-                          Due {format(parseLocalDueDate(todo.due_date), "dd/MM/yyyy")}
-                        </span>
-                        <DueStatusBadge status={classifyDueDate(todo)} />
-                      </span>
-                    )}
-                  </div>
+                      {todo.completed && (
+                        <svg
+                          className="h-3 w-3"
+                          fill="none"
+                          viewBox="0 0 12 12"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path d="M2 6l3 3 5-5" />
+                        </svg>
+                      )}
+                    </button>
 
-                  {/* Delete button */}
-                  <button
-                    onClick={() => deleteTodo(todo.id)}
-                    className="shrink-0 rounded p-1 text-muted-foreground/40 opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus:opacity-100"
-                    aria-label="Delete task"
-                  >
-                    <svg
-                      className="h-4 w-4"
-                      fill="none"
-                      viewBox="0 0 16 16"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                    >
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                  </button>
-                </li>
-              ))}
+                    {/* Text + due date, or inline edit form */}
+                    <div className="flex-1 min-w-0">
+                      {isEditing ? (
+                        <div className="space-y-1">
+                          <label htmlFor={`edit-todo-${todo.id}`} className="sr-only">
+                            Edit todo text
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              id={`edit-todo-${todo.id}`}
+                              autoFocus
+                              value={editingText}
+                              onChange={(e) => {
+                                setEditingText(e.target.value);
+                                if (editError) setEditError(null);
+                              }}
+                              onKeyDown={(e) => handleEditKeyDown(e, todo.id)}
+                              disabled={isSavingEdit}
+                              aria-invalid={editError ? true : undefined}
+                              aria-describedby={editError ? `edit-todo-${todo.id}-error` : undefined}
+                              className="h-8 flex-1 text-sm"
+                            />
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-8 w-8 shrink-0"
+                              onClick={() => saveEdit(todo.id)}
+                              disabled={isSavingEdit}
+                              aria-label="Save"
+                            >
+                              <Check className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-8 w-8 shrink-0"
+                              onClick={cancelEdit}
+                              disabled={isSavingEdit}
+                              aria-label="Cancel edit"
+                            >
+                              <X className="h-4 w-4" />
+                            </Button>
+                          </div>
+                          {editError && (
+                            <p id={`edit-todo-${todo.id}-error`} className="text-xs text-destructive">
+                              {editError}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <span
+                            className={cn(
+                              "block text-sm transition-all",
+                              todo.completed && "text-muted-foreground line-through"
+                            )}
+                          >
+                            {todo.text}
+                          </span>
+                          {todo.due_date && (
+                            <span className="flex items-center gap-1.5">
+                              <span className="text-xs text-muted-foreground">
+                                Due {format(parseLocalDueDate(todo.due_date), "dd/MM/yyyy")}
+                              </span>
+                              <DueStatusBadge status={classifyDueDate(todo)} />
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    {!isEditing && (
+                      <>
+                        {/* Edit button */}
+                        <button
+                          onClick={() => startEdit(todo)}
+                          className="shrink-0 rounded p-1 text-muted-foreground/40 opacity-0 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100 focus:opacity-100"
+                          aria-label="Edit todo"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+
+                        {/* Delete button */}
+                        <button
+                          onClick={() => deleteTodo(todo.id)}
+                          className="shrink-0 rounded p-1 text-muted-foreground/40 opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus:opacity-100"
+                          aria-label="Delete task"
+                        >
+                          <svg
+                            className="h-4 w-4"
+                            fill="none"
+                            viewBox="0 0 16 16"
+                            stroke="currentColor"
+                            strokeWidth={1.5}
+                          >
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                        </button>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </CardContent>
